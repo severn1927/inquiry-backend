@@ -21,7 +21,7 @@ async def analyze_inquiry(req: AnalyzeRequest, user: dict = Depends(get_current_
 
     try:
         # 如果只有图片没有文字，传空文字让 OCR 处理
-        text = req.text or ""
+        text = req.text or "" ""
         result = analyzer.analyze_inquiry(text, req.image)
         return result
     except Exception as e:

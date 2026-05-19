@@ -15,6 +15,16 @@ import numpy as np
 import config
 from database import get_setting, get_staff_config, get_duty_config
 
+# 全局OCR引擎单例（避免每次请求重新加载模型）
+_ocr_engine = None
+
+def get_ocr_engine():
+    global _ocr_engine
+    if _ocr_engine is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _ocr_engine = RapidOCR()
+    return _ocr_engine
+
 # AI 返回的中文字段名 -> 英文字段名映射
 FIELD_MAP = {
     "客户名字": "customer_name",
@@ -41,10 +51,13 @@ FIELD_MAP = {
 def ocr_image(image_base64: str) -> str:
     """OCR识别 base64 图片"""
     try:
-        from rapidocr_onnxruntime import RapidOCR
         from PIL import Image
 
-        engine = RapidOCR()
+        # 去掉 data:image/xxx;base64, 前缀
+        if ',' in image_base64:
+            image_base64 = image_base64.split(',', 1)[1]
+
+        engine = get_ocr_engine()
         image_data = base64.b64decode(image_base64)
         img = Image.open(io.BytesIO(image_data))
         img_array = np.array(img)
