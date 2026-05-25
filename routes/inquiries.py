@@ -26,6 +26,31 @@ class InquiryCreate(BaseModel):
     is_spam: bool = False
     spam_reason: str = ""
     remark: str = ""
+    inquiry_time: str = ""
+
+
+class InquiryUpdate(BaseModel):
+    customer_name: str | None = None
+    company_name: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    other_contact: str | None = None
+    continent: str | None = None
+    country: str | None = None
+    region: str | None = None
+    visitor_need: str | None = None
+    raw_need: str | None = None
+    product_category: str | None = None
+    email_subject: str | None = None
+    sender: str | None = None
+    staff: str | None = None
+    staff_email: str | None = None
+    is_spam: bool | None = None
+    spam_reason: str | None = None
+    remark: str | None = None
+    inquiry_time: str | None = None
+    order_no: str | None = None
+    sale_order_no: str | None = None
 
 
 class BatchDeleteRequest(BaseModel):
@@ -119,10 +144,11 @@ async def create_inquiry(data: InquiryCreate, user: dict = Depends(get_current_u
 
 
 @router.put("/{inquiry_id}")
-async def update_inquiry(inquiry_id: int, data: InquiryCreate, user: dict = Depends(get_current_user)):
-    """更新询盘记录"""
+async def update_inquiry(inquiry_id: int, data: InquiryUpdate, user: dict = Depends(get_current_user)):
+    """更新询盘记录（仅更新传入的字段）"""
     try:
-        database.update_inquiry(inquiry_id, data.model_dump())
+        update_data = {k: v for k, v in data.model_dump().items() if v is not None}
+        database.update_inquiry(inquiry_id, update_data)
         conn = database.get_conn()
         row = conn.execute("SELECT * FROM inquiries WHERE id = ?", (inquiry_id,)).fetchone()
         return dict(row) if row else {"id": inquiry_id, "message": "更新成功"}

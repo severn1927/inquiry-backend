@@ -96,8 +96,41 @@ def init_db():
             sender TEXT DEFAULT '',
             remark TEXT DEFAULT '',
             inquiry_month TEXT DEFAULT '',
+            inquiry_time TEXT DEFAULT '',
             created_at TEXT DEFAULT '',
             updated_at TEXT DEFAULT ''
+        )
+    """)
+
+    # 字典表
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS dict (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category TEXT NOT NULL,
+            name TEXT NOT NULL,
+            sort_order INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT '',
+            updated_at TEXT DEFAULT '',
+            UNIQUE(category, name)
+        )
+    """)
+
+    # 国家专属分配表
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS country_staff (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            country TEXT NOT NULL UNIQUE,
+            staff_name TEXT NOT NULL,
+            staff_email TEXT DEFAULT '',
+            created_at TEXT DEFAULT ''
+        )
+    """)
+
+    # 分配规则表
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS assign_rules (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
         )
     """)
 
@@ -121,6 +154,14 @@ def init_db():
     for key, value in config.DEFAULT_DUTY_CONFIG.items():
         c.execute("INSERT OR IGNORE INTO duty_config (key, value) VALUES (?, ?)",
                   (key, json.dumps(value) if isinstance(value, (dict, list)) else str(value)))
+
+    # 初始化默认分配规则
+    for key, value in config.DEFAULT_ASSIGN_RULES.items():
+        c.execute("INSERT OR IGNORE INTO assign_rules (key, value) VALUES (?, ?)",
+                  (key, json.dumps(value) if isinstance(value, (dict, list)) else str(value)))
+
+    # 初始化默认字典数据
+    _init_dicts(conn, c)
 
     conn.commit()
 
@@ -150,6 +191,49 @@ def _migrate_db(conn, c):
         c.execute("ALTER TABLE users ADD COLUMN info_source TEXT DEFAULT ''")
         print("[migrate] Added column: info_source to users")
 
+    # 迁移 inquiries 表：添加 inquiry_time 列
+    if "inquiry_time" not in existing_cols:
+        c.execute("ALTER TABLE inquiries ADD COLUMN inquiry_time TEXT DEFAULT ''")
+        print("[migrate] Added column: inquiry_time to inquiries")
+
+    # 迁移 continent_overrides 格式：旧格式 {"中东": "欧非"} -> 新格式 {"中东": {"region": "欧非", "countries": [...]}}
+    c.execute("SELECT value FROM assign_rules WHERE key = 'continent_overrides'")
+    row = c.fetchone()
+    if row:
+        try:
+            val = json.loads(row["value"])
+            if val and isinstance(val, dict):
+                need_update = False
+                for k, v in val.items():
+                    if isinstance(v, str):
+                        # 旧格式，需要自动匹配国家
+                        val[k] = {"region": v, "countries": _auto_match_countries(k, v)}
+                        need_update = True
+                if need_update:
+                    c.execute("UPDATE assign_rules SET value = ? WHERE key = 'continent_overrides'",
+                              (json.dumps(val, ensure_ascii=False),))
+                    print("[migrate] Upgraded continent_overrides to new format with countries")
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+
+def _auto_match_countries(area_name, region):
+    """根据地区名和目标大区，从COUNTRY_REGION_MAP中自动匹配国家"""
+    countries = []
+    # 中东国家关键词
+    middle_east_keywords = ["阿联酋", "沙特", "以色列", "伊拉克", "科威特", "卡塔尔",
+                            "约旦", "黎巴嫩", "阿曼", "巴林", "伊朗", "叙利亚", "也门",
+                            "巴勒斯坦", "土耳其"]
+    for cn, r in config.COUNTRY_REGION_MAP.items():
+        if r == region:
+            # 检查是否是中东国家
+            for kw in middle_east_keywords:
+                if kw in cn or cn in kw:
+                    if cn not in countries:
+                        countries.append(cn)
+                    break
+    return countries
+
 
 def _init_admin(conn, c):
     """初始化默认管理员"""
@@ -175,6 +259,20 @@ def _init_admin(conn, c):
         config.DEFAULT_ADMIN.get("channel", "英文官网"),
         now_str, now_str,
     ))
+
+
+def _init_dicts(conn, c):
+    """初始化默认字典数据"""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    default_dicts = {
+        "continent": ["亚洲", "欧洲", "非洲", "北美洲", "南美洲", "大洋洲", "中东"],
+        "region": ["美洲", "欧非", "亚太"],
+        "product_category": config.PRODUCT_CATEGORIES,
+    }
+    for category, items in default_dicts.items():
+        for idx, name in enumerate(items):
+            c.execute("INSERT OR IGNORE INTO dict (category, name, sort_order, created_at) VALUES (?, ?, ?, ?)",
+                      (category, name, idx, now_str))
 
 
 # ============================================================
@@ -264,13 +362,126 @@ def set_duty_config(key, value):
 
 
 # ============================================================
+# 分配规则 CRUD
+# ============================================================
+
+def get_assign_rules():
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute("SELECT key, value FROM assign_rules")
+    result = {}
+    for row in c.fetchall():
+        val = row["value"]
+        try:
+            result[row["key"]] = json.loads(val)
+        except (json.JSONDecodeError, TypeError):
+            result[row["key"]] = val
+    return result
+
+
+def set_assign_rule(key, value):
+    conn = get_conn()
+    conn.execute("INSERT OR REPLACE INTO assign_rules (key, value) VALUES (?, ?)",
+                 (key, json.dumps(value) if isinstance(value, (dict, list)) else str(value)))
+    conn.commit()
+
+
+# ============================================================
+# 国家专属分配 CRUD
+# ============================================================
+
+def get_country_staff_list():
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute("SELECT country, staff_name, staff_email FROM country_staff ORDER BY id")
+    return [dict(row) for row in c.fetchall()]
+
+
+def set_country_staff(country, staff_name, staff_email=""):
+    conn = get_conn()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute("INSERT OR REPLACE INTO country_staff (country, staff_name, staff_email, created_at) VALUES (?, ?, ?, ?)",
+                 (country, staff_name, staff_email, now_str))
+    conn.commit()
+
+
+def delete_country_staff(country):
+    conn = get_conn()
+    conn.execute("DELETE FROM country_staff WHERE country = ?", (country,))
+    conn.commit()
+
+
+# ============================================================
+# 字典表 CRUD
+# ============================================================
+
+def get_dict_items(category):
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute("SELECT id, category, name, sort_order, created_at, updated_at FROM dict WHERE category = ? ORDER BY sort_order, id", (category,))
+    return [dict(row) for row in c.fetchall()]
+
+
+def get_all_dict_categories():
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute("SELECT DISTINCT category FROM dict ORDER BY category")
+    return [row["category"] for row in c.fetchall()]
+
+
+def add_dict_item(category, name, sort_order=0):
+    conn = get_conn()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    c = conn.cursor()
+    try:
+        c.execute("INSERT INTO dict (category, name, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                  (category, name, sort_order, now_str, now_str))
+        conn.commit()
+        return c.lastrowid
+    except sqlite3.IntegrityError:
+        raise ValueError(f"'{name}' 在 '{category}' 中已存在")
+
+
+def update_dict_item(dict_id, name=None, sort_order=None):
+    conn = get_conn()
+    sets = []
+    vals = []
+    if name is not None:
+        sets.append("name = ?")
+        vals.append(name)
+    if sort_order is not None:
+        sets.append("sort_order = ?")
+        vals.append(sort_order)
+    if sets:
+        sets.append("updated_at = ?")
+        vals.append(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        vals.append(dict_id)
+        conn.execute("UPDATE dict SET {} WHERE id = ?".format(", ".join(sets)), vals)
+        conn.commit()
+
+
+def delete_dict_item(dict_id):
+    conn = get_conn()
+    conn.execute("DELETE FROM dict WHERE id = ?", (dict_id,))
+    conn.commit()
+
+
+# ============================================================
 # 询盘记录 CRUD
 # ============================================================
 
-def next_inquiry_no():
+def next_inquiry_no(inquiry_time=None):
     conn = get_conn()
     c = conn.cursor()
-    today_short = datetime.now().strftime("%y%m%d")
+    # 优先使用邮件时间，没有则用当前时间
+    if inquiry_time:
+        try:
+            dt = datetime.strptime(inquiry_time, "%Y-%m-%d %H:%M:%S")
+            today_short = dt.strftime("%y%m%d")
+        except ValueError:
+            today_short = datetime.now().strftime("%y%m%d")
+    else:
+        today_short = datetime.now().strftime("%y%m%d")
     prefix = "A" + today_short
     c.execute("SELECT inquiry_no FROM inquiries WHERE inquiry_no LIKE ? ORDER BY inquiry_no DESC LIMIT 1",
               (prefix + "%",))
@@ -287,9 +498,17 @@ def next_inquiry_no():
 def add_inquiry(data):
     conn = get_conn()
     c = conn.cursor()
-    inquiry_no = data.get("inquiry_no") or next_inquiry_no()
+    inquiry_time = data.get("inquiry_time", "")
+    inquiry_no = data.get("inquiry_no") or next_inquiry_no(inquiry_time or None)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    month_str = datetime.now().strftime("%Y-%m")
+    # 询盘月份基于邮件时间
+    if inquiry_time:
+        try:
+            month_str = datetime.strptime(inquiry_time, "%Y-%m-%d %H:%M:%S").strftime("%Y-%m")
+        except ValueError:
+            month_str = datetime.now().strftime("%Y-%m")
+    else:
+        month_str = datetime.now().strftime("%Y-%m")
 
     c.execute("""
         INSERT INTO inquiries (
@@ -298,8 +517,8 @@ def add_inquiry(data):
             phone, email, other_contact, order_no, sale_order_no,
             continent, country, visitor_need, raw_need,
             product_category, email_subject, sender, remark,
-            inquiry_month, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            inquiry_month, inquiry_time, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         inquiry_no,
         1 if data.get("is_spam") else 0,
@@ -325,6 +544,7 @@ def add_inquiry(data):
         data.get("sender", ""),
         data.get("remark", ""),
         month_str,
+        inquiry_time,
         now_str,
         now_str,
     ))
@@ -346,11 +566,21 @@ def update_inquiry(record_id, data):
         "product_category": "product_category", "remark": "remark",
         "order_no": "order_no", "sale_order_no": "sale_order_no",
         "email_subject": "email_subject", "sender": "sender",
+        "is_spam": "is_spam", "spam_reason": "spam_reason",
+        "inquiry_time": "inquiry_time",
     }
     for k, col in field_map.items():
         if k in data:
             sets.append("{} = ?".format(col))
             vals.append(data[k])
+    # 如果更新了 inquiry_time，同步更新 inquiry_month
+    if "inquiry_time" in data and data["inquiry_time"]:
+        try:
+            month_str = datetime.strptime(data["inquiry_time"], "%Y-%m-%d %H:%M:%S").strftime("%Y-%m")
+            sets.append("inquiry_month = ?")
+            vals.append(month_str)
+        except ValueError:
+            pass
     if sets:
         sets.append("updated_at = ?")
         vals.append(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
@@ -395,7 +625,7 @@ def export_to_excel(filepath, records=None):
         "业务员", "业务员邮箱", "询盘编号", "大区", "销售订单编号", "客户名字", "公司名字",
         "信息来源", "渠道", "联系方式", "Email", "其他联系方式", "订单号",
         "大洲", "国家", "访客需求", "客户需求原文", "产品需求类别",
-        "询盘月份", "登记时间", "邮件主题", "发件人"
+        "询盘月份", "邮件时间", "登记时间", "邮件主题", "发件人"
     ]
     db_to_excel = {
         "staff": "业务员", "staff_email": "业务员邮箱",
@@ -406,7 +636,7 @@ def export_to_excel(filepath, records=None):
         "other_contact": "其他联系方式", "order_no": "订单号",
         "continent": "大洲", "country": "国家", "visitor_need": "访客需求",
         "raw_need": "客户需求原文", "product_category": "产品需求类别",
-        "inquiry_month": "询盘月份", "created_at": "登记时间",
+        "inquiry_month": "询盘月份", "inquiry_time": "邮件时间", "created_at": "登记时间",
         "email_subject": "邮件主题", "sender": "发件人",
     }
 
@@ -436,7 +666,7 @@ def export_to_excel(filepath, records=None):
                 cell.alignment = data_align
                 cell.border = thin_border
 
-    col_widths = [10, 24, 14, 8, 16, 14, 20, 10, 10, 16, 28, 16, 14, 10, 12, 30, 40, 16, 10, 20, 20, 16]
+    col_widths = [10, 24, 14, 8, 16, 14, 20, 10, 10, 16, 28, 16, 14, 10, 12, 30, 40, 16, 10, 20, 20, 20, 16]
     for i, w in enumerate(col_widths, 1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
 

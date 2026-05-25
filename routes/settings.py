@@ -136,3 +136,136 @@ async def update_staff_duty(data: StaffDutyUpdate, user: dict = Depends(get_curr
         return {"message": "设置已保存"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"保存失败: {str(e)}")
+
+
+# ============================================================
+# 分配规则
+# ============================================================
+
+@router.get("/assign-rules")
+async def get_assign_rules(user: dict = Depends(get_current_user)):
+    """获取分配规则"""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可操作")
+    rules = database.get_assign_rules()
+    return rules
+
+
+@router.put("/assign-rules")
+async def update_assign_rules(data: dict, user: dict = Depends(get_current_user)):
+    """更新分配规则"""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可操作")
+    try:
+        for key, value in data.items():
+            database.set_assign_rule(key, value)
+        return {"message": "分配规则已保存"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"保存失败: {str(e)}")
+
+
+# ============================================================
+# 国家专属分配
+# ============================================================
+
+@router.get("/country-staff")
+async def get_country_staff(user: dict = Depends(get_current_user)):
+    """获取国家专属分配列表"""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可操作")
+    return database.get_country_staff_list()
+
+
+class CountryStaffItem(BaseModel):
+    country: str
+    staff_name: str
+    staff_email: str = ""
+
+
+@router.post("/country-staff")
+async def add_country_staff(data: CountryStaffItem, user: dict = Depends(get_current_user)):
+    """新增国家专属分配"""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可操作")
+    try:
+        database.set_country_staff(data.country, data.staff_name, data.staff_email)
+        return {"message": "已添加"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"保存失败: {str(e)}")
+
+
+@router.delete("/country-staff/{country}")
+async def remove_country_staff(country: str, user: dict = Depends(get_current_user)):
+    """删除国家专属分配"""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可操作")
+    try:
+        database.delete_country_staff(country)
+        return {"message": "已删除"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"删除失败: {str(e)}")
+
+
+# ============================================================
+# 字典表 CRUD
+# ============================================================
+
+@router.get("/dict/{category}")
+async def get_dict_items(category: str, user: dict = Depends(get_current_user)):
+    """获取指定分类的字典项"""
+    return database.get_dict_items(category)
+
+
+@router.get("/dict")
+async def get_dict_categories(user: dict = Depends(get_current_user)):
+    """获取所有字典分类"""
+    return database.get_all_dict_categories()
+
+
+class DictItemCreate(BaseModel):
+    category: str
+    name: str
+    sort_order: int = 0
+
+
+class DictItemUpdate(BaseModel):
+    name: Optional[str] = None
+    sort_order: Optional[int] = None
+
+
+@router.post("/dict")
+async def add_dict_item(data: DictItemCreate, user: dict = Depends(get_current_user)):
+    """新增字典项"""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可操作")
+    try:
+        item_id = database.add_dict_item(data.category, data.name, data.sort_order)
+        return {"id": item_id, "message": "已添加"}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"保存失败: {str(e)}")
+
+
+@router.put("/dict/{item_id}")
+async def update_dict_item(item_id: int, data: DictItemUpdate, user: dict = Depends(get_current_user)):
+    """更新字典项"""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可操作")
+    try:
+        database.update_dict_item(item_id, name=data.name, sort_order=data.sort_order)
+        return {"message": "已更新"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"更新失败: {str(e)}")
+
+
+@router.delete("/dict/{item_id}")
+async def delete_dict_item(item_id: int, user: dict = Depends(get_current_user)):
+    """删除字典项"""
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可操作")
+    try:
+        database.delete_dict_item(item_id)
+        return {"message": "已删除"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"删除失败: {str(e)}")
